@@ -1,6 +1,8 @@
 name: Real Windows auto-update smoke
 on:
   workflow_dispatch:
+  push:
+    branches: [qa/real-auto-update]
 permissions:
   contents: read
 jobs:
