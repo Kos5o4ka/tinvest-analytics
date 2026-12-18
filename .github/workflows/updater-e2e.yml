@@ -25,7 +25,8 @@ jobs:
           $sandbox = Join-Path $env:RUNNER_TEMP 'tanalytic-updater-test'
           New-Item -ItemType Directory -Path $sandbox | Out-Null
           $install = Join-Path $sandbox 'app'
-          $data = Join-Path $sandbox 'data'
+          $data = Join-Path $env:USERPROFILE '.tinvest_analytics'
+          if (Test-Path $data) { throw 'Expected a new disposable runner profile; refusing to use existing data' }
           New-Item -ItemType Directory -Path $data | Out-Null
           $installer = Join-Path $sandbox 'baseline.exe'
           $release = Invoke-RestMethod "https://api.github.com/repos/$env:RELEASE_REPO/releases/tags/$env:BASE_TAG"

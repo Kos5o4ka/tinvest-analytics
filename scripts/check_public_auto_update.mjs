@@ -10,10 +10,10 @@ import {setTimeout as sleep} from "node:timers/promises";
 assert.equal(process.env.GITHUB_ACTIONS, "true");
 assert.equal(process.platform, "win32");
 const {TEST_EXE, RUNNER_TEMP, TINVEST_HOME, BASE_TAG, TARGET_VERSION, RELEASE_REPO} = process.env;
-for (const path of [TEST_EXE, TINVEST_HOME]) {
-    const rel = relative(RUNNER_TEMP, path);
-    assert(rel && !rel.startsWith("..") && !isAbsolute(rel), "Expected disposable runner paths");
-}
+const rel = relative(RUNNER_TEMP, TEST_EXE);
+assert(rel && !rel.startsWith("..") && !isAbsolute(rel), "Expected disposable runner install path");
+assert.equal(relative(join(process.env.USERPROFILE, ".tinvest_analytics"), TINVEST_HOME), "",
+    "Expected the default profile of the disposable Windows runner");
 const sentinel = join(TINVEST_HOME, "updater-smoke-preserve.txt");
 await writeFile(sentinel, "persist", {flag: "wx"});
 const checksum = async () => createHash("sha256").update(await readFile(TEST_EXE)).digest("hex");
@@ -101,6 +101,7 @@ async function sidecarVersion() {
             const response = await fetch(`http://127.0.0.1:${port}/api/config`, {signal: AbortSignal.timeout(2000)});
             const cfg = await response.json();
             if (relative(TINVEST_HOME, cfg.data_dir) === "") return cfg.version;
+            console.log(`Backend ${cfg.version ?? "unknown"} reachable, but not serving the test profile.`);
         } catch {}
     }
 }
