@@ -1,8 +1,9 @@
 // Nightly/release QA for a disposable Windows CI runner, never a desktop install.
-import {spawn} from "node:child_process";
+import {spawn, execFile} from "node:child_process";
 import {createHash} from "node:crypto";
 import {access, readFile, writeFile} from "node:fs/promises";
 import {dirname, join, relative, isAbsolute} from "node:path";
+import {promisify} from "node:util";
 import assert from "node:assert/strict";
 import {setTimeout as sleep} from "node:timers/promises";
 
@@ -83,31 +84,58 @@ app.on("error", error => { exitResult = error.message; });
 app.on("exit", (code, signal) => { exitResult = `code=${code} signal=${signal}`; });
 app.unref();
 const version = "(async()=>{const r=await fetch('/api/config'); return r.ok && (await r.json()).version;})()";
-let before;
-try {
-    before = await waitFor("baseline with served UI", target, 85);
-} catch (error) {
-    console.error(`Baseline exit: ${exitResult ?? "still running"}; baseline pid: ${app.pid ?? "not started"}`);
-    console.error(output.join("").slice(-5000));
-    throw error;
+const powershell = promisify(execFile);
+async function ps(code) {
+    const encoded = Buffer.from(code, "utf16le").toString("base64");
+    const {stdout} = await powershell("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {timeout: 15000});
+    return stdout.trim();
 }
-assert.equal(await evaluate(before, version), BASE_TAG.slice(1));
-console.log("Installed baseline responds with the expected v0.41 backend.");
-const update = await evaluate(before, "window.__TAURI_INTERNALS__.invoke('tauri_update_check')");
-assert.equal(update?.version, manifest.version, "App updater did not discover and verify the public artifact");
-console.log("Built-in updater discovered the expected release.");
-await evaluate(before, `(() => {
-    setTimeout(() => window.__TAURI_INTERNALS__.invoke('tauri_update_apply')
-        .catch(e => {window.__updaterFailure = String(e);}), 100);
-    return true;
-})()`);
+async function sidecarVersion() {
+    const ports = await ps(String.raw`
+        $install = Split-Path $env:TEST_EXE
+        Get-CimInstance Win32_Process -Filter "name='TAnalytic-backend.exe'" |
+            Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($install + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) } |
+            ForEach-Object { if ($_.CommandLine -match '--port\s+(\d+)') { $Matches[1] } }
+    `);
+    for (const port of ports.split(/\s+/).filter(p => /^\d+$/.test(p))) {
+        try {
+            const response = await fetch(`http://127.0.0.1:${port}/api/config`, {signal: AbortSignal.timeout(2000)});
+            const cfg = await response.json();
+            if (relative(TINVEST_HOME, cfg.data_dir) === "") return cfg.version;
+        } catch {}
+    }
+}
+const oldVersion = await waitFor("baseline backend on its own port", sidecarVersion);
+assert.equal(oldVersion, BASE_TAG.slice(1));
+console.log(`Packaged baseline backend ready (${oldVersion}).`);
+let debugTarget;
+try {debugTarget = await waitFor("WebView2 CDP", target, 12);} catch (err) {console.log(err.message);}
+if (debugTarget) {
+    const update = await evaluate(debugTarget, "window.__TAURI_INTERNALS__.invoke('tauri_update_check')");
+    assert.equal(update?.version, manifest.version);
+    await evaluate(debugTarget, `(() => {
+        setTimeout(() => window.__TAURI_INTERNALS__.invoke('tauri_update_apply')
+          .catch(e => console.error(e)), 100);
+        return true;
+    })()`);
+} else {
+    console.log("Using native Windows UI Automation to click the shipped update banner.");
+    await waitFor("shipped Restart button", async () => (await ps(`
+        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+        $proc = Get-Process -Id ${app.pid} -ErrorAction Stop
+        if (-not $proc.MainWindowHandle) { Write-Output 'no-main-window'; return }
+        $ui = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+        $name = [System.Windows.Automation.AutomationElement]::NameProperty
+        $test = [System.Windows.Automation.PropertyCondition]::new($name, 'Перезапустить')
+        $btn = $ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $test)
+        if ($btn -and $btn.Current.IsEnabled) {
+            $action = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $action.Invoke()
+            'clicked'
+        }
+    `)) === "clicked", 345);
+}
 await waitFor("updater replaces the runner's baseline binary", async () => (await checksum()) !== oldChecksum, 180);
-await waitFor("restarted app serves target version", async () => {
-    const t = await target();
-    if (!t) return false;
-    const err = await evaluate(t, "window.__updaterFailure");
-    if (err) throw new Error(err);
-    return await evaluate(t, version) === TARGET_VERSION;
-}, 90);
+await waitFor("restarted app serves target version", async () => await sidecarVersion() === TARGET_VERSION, 90);
 assert.equal(await readFile(sentinel, "utf8"), "persist");
 console.log(`Built-in updater verified: ${BASE_TAG} → ${manifest.version}; restarted and preserved sample data.`);
