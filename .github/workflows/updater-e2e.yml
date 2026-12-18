@@ -43,3 +43,18 @@ jobs:
       - name: Exercise the shipped Tauri updater on the public channel
         shell: pwsh
         run: node scripts/check_public_auto_update.mjs
+      - name: Diagnose Windows process and WebView2 startup
+        if: failure()
+        shell: pwsh
+        run: |
+          whoami
+          query session
+          Get-Process | Where-Object ProcessName -match 'tanalytic|webview|runner' |
+            Select-Object ProcessName, Id, SessionId, MainWindowTitle | Format-Table -AutoSize
+          Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe' OR name='tanalytic.exe' OR name='TAnalytic-backend.exe'" |
+            Select-Object Name, ProcessId, ParentProcessId, CommandLine | Format-List
+          Get-ChildItem -Path $env:TINVEST_HOME -ErrorAction SilentlyContinue | Select-Object Name
+          $edge = Join-Path ${env:ProgramFiles(x86)} 'Microsoft\EdgeWebView\Application'
+          Get-ChildItem -Path $edge -ErrorAction SilentlyContinue | Select-Object Name
+          $log = Join-Path $env:TINVEST_HOME 'wv2-test.log'
+          if (Test-Path $log) { Get-Content $log -Tail 35 }

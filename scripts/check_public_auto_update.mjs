@@ -67,8 +67,8 @@ const output = [];
 let exitResult;
 const app = spawn(TEST_EXE, [], {
     cwd: appDir,
-    env: {...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-        `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`,
+    env: {...process.env, WEBVIEW2_USER_DATA_FOLDER: join(TINVEST_HOME, "wv2-test"), WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
+        `--remote-debugging-port=${port} --enable-logging --log-file=${join(TINVEST_HOME, "wv2-test.log")}`,
         WEBVIEW2_USER_DATA_FOLDER: join(TINVEST_HOME, "webview2-smoke")},
     stdio: ["ignore", "pipe", "pipe"],
 });
