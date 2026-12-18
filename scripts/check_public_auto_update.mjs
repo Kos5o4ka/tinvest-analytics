@@ -1,8 +1,8 @@
 // Nightly/release QA for a disposable Windows CI runner, never a desktop install.
 import {spawn} from "node:child_process";
 import {createHash} from "node:crypto";
-import {readFile, writeFile} from "node:fs/promises";
-import {join, relative, isAbsolute} from "node:path";
+import {access, readFile, writeFile} from "node:fs/promises";
+import {dirname, join, relative, isAbsolute} from "node:path";
 import assert from "node:assert/strict";
 import {setTimeout as sleep} from "node:timers/promises";
 
@@ -23,6 +23,9 @@ assert(latest.ok);
 const manifest = await latest.json();
 assert.equal(manifest.version, TARGET_VERSION + ".0", "The public channel no longer resolves to the target release");
 assert(manifest.platforms["windows-x86_64"].signature);
+console.log(`Public manifest advertises ${manifest.version} for windows-x86_64.`);
+const appDir = dirname(TEST_EXE);
+await access(join(appDir, "backend", "TAnalytic-backend.exe"));
 
 async function target() {
     const r = await fetch(`http://127.0.0.1:${port}/json/list`, {signal: AbortSignal.timeout(2000)});
@@ -58,19 +61,41 @@ async function waitFor(label, fn, seconds = 60) {
             if (result) return result;
         } catch (e) { error = e; }
     }
-    throw new Error(`Timed out: ${label}${error ? ": " + error.message : ""}`);
+    throw new Error(`Timed out: ${label}${error ? ": " + error.message + (error.cause?.code ? " (" + error.cause.code + ")" : "") : ""}`);
 }
+const output = [];
+let exitResult;
 const app = spawn(TEST_EXE, [], {
+    cwd: appDir,
     env: {...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:
-        `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`},
-    stdio: "ignore",
+        `--remote-debugging-address=127.0.0.1 --remote-debugging-port=${port}`,
+        WEBVIEW2_USER_DATA_FOLDER: join(TINVEST_HOME, "webview2-smoke")},
+    stdio: ["ignore", "pipe", "pipe"],
 });
+for (const stream of [app.stdout, app.stderr]) {
+    stream?.on("data", data => {
+        output.push(data.toString());
+        if (output.length > 20) output.shift();
+    });
+    stream?.unref?.();
+}
+app.on("error", error => { exitResult = error.message; });
+app.on("exit", (code, signal) => { exitResult = `code=${code} signal=${signal}`; });
 app.unref();
 const version = "(async()=>{const r=await fetch('/api/config'); return r.ok && (await r.json()).version;})()";
-const before = await waitFor("baseline with served UI", target);
+let before;
+try {
+    before = await waitFor("baseline with served UI", target, 85);
+} catch (error) {
+    console.error(`Baseline exit: ${exitResult ?? "still running"}; baseline pid: ${app.pid ?? "not started"}`);
+    console.error(output.join("").slice(-5000));
+    throw error;
+}
 assert.equal(await evaluate(before, version), BASE_TAG.slice(1));
+console.log("Installed baseline responds with the expected v0.41 backend.");
 const update = await evaluate(before, "window.__TAURI_INTERNALS__.invoke('tauri_update_check')");
 assert.equal(update?.version, manifest.version, "App updater did not discover and verify the public artifact");
+console.log("Built-in updater discovered the expected release.");
 await evaluate(before, `(() => {
     setTimeout(() => window.__TAURI_INTERNALS__.invoke('tauri_update_apply')
         .catch(e => {window.__updaterFailure = String(e);}), 100);
