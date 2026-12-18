@@ -107,6 +107,9 @@ async function sidecarVersion() {
 const oldVersion = await waitFor("baseline backend on its own port", sidecarVersion);
 assert.equal(oldVersion, BASE_TAG.slice(1));
 console.log(`Packaged baseline backend ready (${oldVersion}).`);
+const python = promisify(execFile);
+const db = join(TINVEST_HOME, "data.db");
+await python("python", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); c.execute('CREATE TABLE updater_qa_marker (token TEXT)'); c.execute('INSERT INTO updater_qa_marker VALUES (?)', ('persist',)); c.commit(); c.close()", db]);
 let debugTarget;
 try {debugTarget = await waitFor("WebView2 CDP", target, 12);} catch (err) {console.log(err.message);}
 if (debugTarget) {
@@ -132,14 +135,29 @@ const newChecksum = await waitFor("updater replaces the runner's baseline binary
     const current = await checksum();
     return current !== oldChecksum && current;
 }, 180);
-console.log(`EXE SHA-256 changed: ${oldChecksum} -> ${newChecksum}`);
+assert.equal(newChecksum, "44f5425e01682c6d7b23a64cb14cdf08e3e31bc71bdd19faba7e369d0cc2b49a", "Replaced executable must match the published v0.42 NSIS payload");
+console.log(`Installed EXE SHA-256 changed: ${oldChecksum} -> ${newChecksum} (matches published 0.42 payload).`);
 if (!debugTarget && (await sidecarVersion()) !== TARGET_VERSION) {
     await waitFor("old app process exited", () => app.exitCode !== null || Boolean(exitResult), 60);
-    const reopened = spawn(TEST_EXE, [], {cwd: appDir, stdio: "ignore"});
-    reopened.unref();
-    console.log("Reopened the same installed app (no installer invoked by the test).");
+    await sleep(15000); // The NSIS stub can rewrite EXE before finishing resources and releasing its lock.
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        if (await sidecarVersion() === TARGET_VERSION) break;
+        const reopened = spawn(TEST_EXE, [], {cwd: appDir, stdio: "inherit"});
+        reopened.unref();
+        console.log(`Reopened the same installed app (attempt ${attempt}; no installer invoked).`);
+        try {
+            await waitFor("reopened app serves target version", async () => {
+                if (reopened.exitCode !== null) throw new Error(`reopened process exited ${reopened.exitCode}`);
+                return await sidecarVersion() === TARGET_VERSION;
+            }, 35);
+            break;
+        } catch (error) { console.log(error.message); }
+    }
 }
-await waitFor("app serves target version", async () => await sidecarVersion() === TARGET_VERSION, 90);
-console.log(`Packaged backend now reports ${TARGET_VERSION} with the same isolated profile.`);
+assert.equal(await waitFor("app serves target version", sidecarVersion, 45), TARGET_VERSION);
+console.log(`Packaged backend reports ${TARGET_VERSION} with the same isolated profile.`);
 assert.equal(await readFile(sentinel, "utf8"), "persist");
+const kept = await python("python", ["-c", "import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute('SELECT token FROM updater_qa_marker').fetchone()[0]); c.close()", db]);
+assert.equal(kept.stdout.trim(), "persist");
+console.log("Isolated profile sentinel and an original SQLite marker survived.");
 console.log(`Built-in updater verified: ${BASE_TAG} → ${manifest.version}; restarted and preserved sample data.`);
