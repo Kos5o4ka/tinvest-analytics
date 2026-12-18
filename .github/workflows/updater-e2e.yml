@@ -1,0 +1,43 @@
+name: Real Windows auto-update smoke
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  auto-update:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    env:
+      RELEASE_REPO: Kos5o4ka/tinvest-analytics
+      BASE_TAG: v0.41
+      TARGET_VERSION: '0.42'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install baseline in disposable runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sandbox = Join-Path $env:RUNNER_TEMP 'tanalytic-updater-test'
+          New-Item -ItemType Directory -Path $sandbox | Out-Null
+          $install = Join-Path $sandbox 'app'
+          $data = Join-Path $sandbox 'data'
+          New-Item -ItemType Directory -Path $data | Out-Null
+          $installer = Join-Path $sandbox 'baseline.exe'
+          $release = Invoke-RestMethod "https://api.github.com/repos/$env:RELEASE_REPO/releases/tags/$env:BASE_TAG"
+          $asset = @($release.assets | Where-Object name -eq 'TAnalytic-Setup-win.exe')
+          if ($asset.Count -ne 1 -or $asset[0].digest -notmatch '^sha256:[a-f0-9]{64}$') { throw 'Missing baseline digest' }
+          Invoke-WebRequest $asset[0].browser_download_url -OutFile $installer
+          $sha = (Get-FileHash $installer -Algorithm SHA256).Hash
+          if ("sha256:$sha" -ne $asset[0].digest) { throw 'Baseline digest mismatch' }
+          $p = Start-Process $installer -ArgumentList @('/S', "/D=$install") -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Baseline installer exited with $($p.ExitCode)" }
+          $exe = Join-Path $install 'tanalytic.exe'
+          if (-not (Test-Path $exe)) { throw 'Baseline executable missing' }
+          "TEST_EXE=$exe" >> $env:GITHUB_ENV
+          "TINVEST_HOME=$data" >> $env:GITHUB_ENV
+      - name: Exercise the shipped Tauri updater on the public channel
+        shell: pwsh
+        run: node scripts/check_public_auto_update.mjs
