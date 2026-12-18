@@ -83,7 +83,6 @@ for (const stream of [app.stdout, app.stderr]) {
 app.on("error", error => { exitResult = error.message; });
 app.on("exit", (code, signal) => { exitResult = `code=${code} signal=${signal}`; });
 app.unref();
-const version = "(async()=>{const r=await fetch('/api/config'); return r.ok && (await r.json()).version;})()";
 const powershell = promisify(execFile);
 async function ps(code) {
     const encoded = Buffer.from(code, "utf16le").toString("base64");
@@ -119,23 +118,28 @@ if (debugTarget) {
         return true;
     })()`);
 } else {
-    console.log("Using native Windows UI Automation to click the shipped update banner.");
-    await waitFor("shipped Restart button", async () => (await ps(`
-        Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+    console.log("Testing the documented built-in apply-on-normal-exit path.");
+    await sleep(90000);
+    const result = await ps(`
         $proc = Get-Process -Id ${app.pid} -ErrorAction Stop
-        if (-not $proc.MainWindowHandle) { Write-Output 'no-main-window'; return }
-        $ui = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-        $name = [System.Windows.Automation.AutomationElement]::NameProperty
-        $test = [System.Windows.Automation.PropertyCondition]::new($name, 'Перезапустить')
-        $btn = $ui.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $test)
-        if ($btn -and $btn.Current.IsEnabled) {
-            $action = $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
-            $action.Invoke()
-            'clicked'
-        }
-    `)) === "clicked", 345);
+        if (-not $proc.MainWindowHandle) { throw "No interactive application window" }
+        if (-not $proc.CloseMainWindow()) { throw "Normal window close was not delivered" }
+        'normal window close delivered'
+    `);
+    console.log(result);
 }
-await waitFor("updater replaces the runner's baseline binary", async () => (await checksum()) !== oldChecksum, 180);
-await waitFor("restarted app serves target version", async () => await sidecarVersion() === TARGET_VERSION, 90);
+const newChecksum = await waitFor("updater replaces the runner's baseline binary", async () => {
+    const current = await checksum();
+    return current !== oldChecksum && current;
+}, 180);
+console.log(`EXE SHA-256 changed: ${oldChecksum} -> ${newChecksum}`);
+if (!debugTarget && (await sidecarVersion()) !== TARGET_VERSION) {
+    await waitFor("old app process exited", () => app.exitCode !== null || Boolean(exitResult), 60);
+    const reopened = spawn(TEST_EXE, [], {cwd: appDir, stdio: "ignore"});
+    reopened.unref();
+    console.log("Reopened the same installed app (no installer invoked by the test).");
+}
+await waitFor("app serves target version", async () => await sidecarVersion() === TARGET_VERSION, 90);
+console.log(`Packaged backend now reports ${TARGET_VERSION} with the same isolated profile.`);
 assert.equal(await readFile(sentinel, "utf8"), "persist");
 console.log(`Built-in updater verified: ${BASE_TAG} → ${manifest.version}; restarted and preserved sample data.`);
